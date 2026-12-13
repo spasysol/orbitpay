@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>OrbitPay — conditional payments on Stellar</title>
+<style>
+  :root { --bg:#0c0d0e; --panel:#15181b; --line:#262b30; --text:#e8eaec; --muted:#9aa3ab; --accent:#ff7a1a; --ok:#2fbf71; --bad:#e5484d; }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--text); font:15px/1.5 system-ui, sans-serif; }
+  header { padding:28px 24px 8px; max-width:1080px; margin:0 auto; }
+  h1 { margin:0; font-size:34px; letter-spacing:-.5px; }
+  h1 span { color:var(--accent); }
+  .sub { color:var(--muted); margin-top:4px; }
+  main { max-width:1080px; margin:0 auto; padding:16px 24px 48px; display:grid; gap:16px; }
+  .grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(220px,1fr)); gap:16px; }
+  .card { background:var(--panel); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  .card h2 { margin:0 0 10px; font-size:13px; text-transform:uppercase; letter-spacing:.12em; color:var(--muted); }
+  .big { font-size:26px; font-variant-numeric:tabular-nums; }
+  .mono { font-family:ui-monospace, monospace; font-size:12.5px; word-break:break-all; }
+  a { color:var(--accent); text-decoration:none; }
+  a:hover { text-decoration:underline; }
+  table { width:100%; border-collapse:collapse; font-variant-numeric:tabular-nums; }
+  th, td { text-align:left; padding:8px 6px; border-bottom:1px solid var(--line); vertical-align:top; }
+  th { color:var(--muted); font-size:12px; text-transform:uppercase; letter-spacing:.08em; }
+  .badge { display:inline-block; padding:1px 8px; border-radius:999px; font-size:12px; border:1px solid var(--line); }
+  .badge.active { color:var(--ok); border-color:var(--ok); }
+  .badge.triggered, .badge.completed { color:var(--accent); border-color:var(--accent); }
+  .badge.error { color:var(--bad); border-color:var(--bad); }
+  form { display:grid; grid-template-columns:repeat(auto-fit,minmax(160px,1fr)); gap:10px; }
+  label { display:grid; gap:4px; font-size:12.5px; color:var(--muted); }
+  input, select { background:#0f1113; color:var(--text); border:1px solid var(--line); border-radius:8px; padding:9px 10px; font:inherit; }
+  button { background:var(--accent); color:#14100c; border:0; border-radius:8px; padding:10px 16px; font:inherit; font-weight:650; cursor:pointer; }
+  button.ghost { background:transparent; color:var(--muted); border:1px solid var(--line); padding:4px 10px; font-size:12.5px; }
+  .muted { color:var(--muted); } .err { color:var(--bad); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Orbit<span>Pay</span></h1>
+  <div class="sub">Conditional payment agent on Stellar testnet — rules watch live CoinGecko prices and pay automatically when your condition hits.</div>
+</header>
+<main>
+  <section class="grid">
+    <div class="card"><h2>Agent wallet (testnet)</h2><div class="big" id="balance">—</div><div class="mono" id="wallet"></div></div>
+    <div class="card"><h2>Live prices</h2><div id="prices" class="big">—</div><div class="muted" id="priceSource"></div></div>
+    <div class="card"><h2>Agent</h2><div id="agentInfo" class="muted">—</div></div>
+  </section>
+
+  <section class="card">
+    <h2>New rule</h2>
+    <form id="ruleForm">
+      <label>Name<input name="name" value="Pay when XLM pumps" required /></label>
+      <label>Type<select name="type"><option value="price">Price trigger</option><option value="dca">DCA schedule</option></select></label>
+      <label>Coin (CoinGecko id)<input name="coinId" value="stellar" required /></label>
+      <label>Condition<select name="condition"><option value="above">price ≥ threshold</option><option value="below">price ≤ threshold</option></select></label>
+      <label>Threshold (USD)<input name="thresholdUsd" type="number" step="any" value="0.01" /></label>
+      <label>DCA every (minutes)<input name="intervalMinutes" type="number" step="any" placeholder="DCA only" /></label>
+      <label>DCA max runs<input name="maxRuns" type="number" placeholder="DCA only" /></label>
+      <label>DCA price cap (USD, optional)<input name="priceCapUsd" type="number" step="any" placeholder="only pay below this" /></label>
+      <label>Amount (XLM)<input name="amountXlm" type="number" step="any" value="5" required /></label>
+      <label>Destination (G...)<input name="destination" placeholder="G..." required /></label>
+      <label>Memo<input name="memo" value="OrbitPay" maxlength="28" /></label>
+      <label>&nbsp;<button type="submit">Create rule</button></label>
+    </form>
+    <div id="formError" class="err"></div>
+  </section>
+
+  <section class="card">
+    <h2>Rules</h2>
+    <table><thead><tr><th>Rule</th><th>Condition</th><th>Pays</th><th>Status</th><th>Last price</th><th></th></tr></thead>
+    <tbody id="rules"></tbody></table>
+  </section>
+
+  <section class="card">
+    <h2>Payment history (on-chain, testnet)</h2>
+    <table><thead><tr><th>When</th><th>Rule</th><th>Amount</th><th>Price at trigger</th><th>Transaction</th></tr></thead>
+    <tbody id="history"></tbody></table>
+  </section>
+</main>
+<script>
+const $ = (id) => document.getElementById(id);
+const fmtUsd = (v) => v == null ? '—' : '$' + Number(v).toLocaleString('en-US', { maximumFractionDigits: 6 });
+
+function conditionText(r) {
+  if (r.type === 'dca') {
+    return `every ${r.intervalMinutes} min × ${r.maxRuns}` +
+      (r.priceCapUsd != null ? ` while ${r.coinId} ≤ ${fmtUsd(r.priceCapUsd)}` : '');
+  }
+  return `${r.coinId} ${r.condition === 'above' ? '≥' : '≤'} ${fmtUsd(r.thresholdUsd)}`;
+}
+
+async function refresh() {
+  const s = await (await fetch('/api/state')).json();
+  $('balance').textContent = s.balanceXlm == null ? 'not funded' : s.balanceXlm.toLocaleString() + ' XLM';
+  $('wallet').innerHTML = s.agentPublicKey
+    ? `<a href="${s.explorerAccountUrl}" target="_blank" rel="noreferrer">${s.agentPublicKey}</a>`
+    : 'run npm run setup';
+  $('prices').innerHTML = Object.entries(s.lastPrices || {})
+    .map(([id, p]) => `${id} ${fmtUsd(p)}`).join('<br>') || '—';
+  $('priceSource').textContent = s.priceSource + (s.lastPriceAt ? ' · ' + new Date(s.lastPriceAt).toLocaleTimeString() : '');
+  $('agentInfo').innerHTML = `${s.network}<br>polls every ${s.pollSeconds}s` +
+    (s.lastError ? `<br><span class="err">${s.lastError}</span>` : '');
+
+  $('rules').innerHTML = (s.rules || []).map((r) => `<tr>
+    <td><strong>${r.name}</strong><br><span class="muted mono">${r.destination.slice(0, 10)}…</span>
+      ${r.error ? `<br><span class="err">${r.error}</span>` : ''}</td>
+    <td>${conditionText(r)}</td>
+    <td>${r.amountXlm} XLM</td>
+    <td><span class="badge ${r.status}">${r.status}</span>${r.type === 'dca' ? `<br><span class="muted">${r.runs.length}/${r.maxRuns} runs</span>` : ''}</td>
+    <td>${fmtUsd(r.lastPriceUsd)}</td>
+    <td>${r.status === 'active' ? `<button class="ghost" onclick="act('${r.id}','pause')">pause</button>` : ''}
+        ${r.status === 'paused' ? `<button class="ghost" onclick="act('${r.id}','resume')">resume</button>` : ''}
+        <button class="ghost" onclick="del('${r.id}')">delete</button></td>
+  </tr>`).join('') || '<tr><td colspan="6" class="muted">No rules yet — create one above.</td></tr>';
+
+  const runs = (s.rules || []).flatMap((r) => r.runs.map((run) => ({ ...run, rule: r.name })))
+    .sort((a, b) => b.at.localeCompare(a.at));
+  $('history').innerHTML = runs.map((run) => `<tr>
+    <td>${new Date(run.at).toLocaleString()}</td><td>${run.rule}</td>
+    <td>${run.amountXlm} XLM</td><td>${fmtUsd(run.priceUsd)}</td>
+    <td class="mono"><a href="${run.explorerUrl}" target="_blank" rel="noreferrer">${run.txHash.slice(0, 16)}…</a></td>
+  </tr>`).join('') || '<tr><td colspan="5" class="muted">No payments yet.</td></tr>';
+}
+
+async function act(id, action) { await fetch(`/api/rules/${id}/${action}`, { method: 'POST' }); refresh(); }
+async function del(id) { await fetch(`/api/rules/${id}`, { method: 'DELETE' }); refresh(); }
+
+$('ruleForm').addEventListener('submit', async (e) => {
+  e.preventDefault();
+  $('formError').textContent = '';
+  const fd = new FormData(e.target);
+  const body = Object.fromEntries([...fd.entries()].filter(([, v]) => v !== ''));
+  const res = await fetch('/api/rules', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!res.ok) $('formError').textContent = (await res.json()).error || 'failed';
+  refresh();
+});
+
+refresh();
+setInterval(refresh, 5000);
+</script>
+</body>
+</html>
