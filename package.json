@@ -1,0 +1,16 @@
+{
+  "name": "orbitpay",
+  "version": "1.0.0",
+  "description": "OrbitPay — conditional payment agent on Stellar testnet, triggered by live CoinGecko prices",
+  "type": "module",
+  "license": "MIT",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "setup": "node scripts/setup-testnet.js",
+    "start": "node --env-file-if-exists=.env src/server.js",
+    "agent": "node --env-file-if-exists=.env src/agent.js"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^13.0.0"
+  }
+}
